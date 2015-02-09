@@ -129,3 +129,20 @@ Currently l3_agent.ini is managed by `cookbook-openstack-network/recipes/l3_agen
 The `gateway_external_network_id` is set to `node["openstack"]["network"]["l3"]["gateway_external_network_id"]` and `router_id` is set to `node["openstack"]["network"]["l3"]["router_id"]` and `interface_driver` to `node["openstack"]["network"]["interface_driver"]` and `external_network_bridge` is set to `node["openstack"]["network"]["l3"]["external_network_bridge"]`
 
 * Start the L3 agent `service neutron-l3-agent restart`
+
+# Mellanox Cinder
+Summary of [wiki](https://wiki.openstack.org/wiki/Mellanox-Cinder).
+
+* Enable iSER by editing `/etc/cinder/cinder.conf`
+```
+iser_ip_address = <ipoib/roce_address>
+volume_driver = cinder.volume.drivers.lvm.LVMISERDriver
+```
+The cinder.conf is managed by `stackforge/cookbook-openstack-block-storage/templates/default/cinder.conf.erb/` and `volume_driver` is set at `stackforge/cookbook-openstack-block-storage/attributes/default.rb` as `default['openstack']['block-storage']['volume']['driver']` as `cinder.volume.drivers.lvm.LVMISCSIDriver`
+However, the conf file is missing `iser_ip_address`
+
+* Change in `/etc/nova/nova.conf` 
+```
+libvirt_volume_drivers = iser=nova.virt.libvirt.volume.LibvirtISERVolumeDriver
+```
+Currently `cookbook-openstack-compute/templates/default/nova.conf.erb` manages `nova.conf` but the configuration file does not have `libvirt_volume_drivers`. It is set as deprecated
