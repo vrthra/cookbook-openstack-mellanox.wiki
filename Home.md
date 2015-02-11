@@ -17,8 +17,13 @@ This is a summary of [mellanox-neutron-icehouse](https://wiki.openstack.org/wiki
 core_plugin = neutron.plugins.ml2.plugin.Ml2Plugin
 ```
 
-(`neutron.conf` is modified in `mellanox_openstack::controller::neutron_server` in Puppet Module)
-This is set in `cookbook-openstack-network/attributes/default.rb` and the `neutron.conf` is modified in `cookbook-openstack-network/templates/default/neutron.conf.erb`
+Relevant files in `cookbook-openstack-network`:
+```
+cookbook-openstack-network/attributes/default.rb:
+  node['openstack']['network']['core_plugin']
+cookbook-openstack-network/templates/default/neutron.conf.erb:
+  # neutron.conf
+```
 
 * Makesure that `/etc/neutron/plugin.ini` links to `/etc/neutron/plugins/ml2/ml2_conf.ini` and contains
 
@@ -56,8 +61,11 @@ default['openstack']['network']['ml2']['network_vlan_ranges'] = ''
 # vnic_type = hostdev
 # apply_profile_patch = True
 ```
+I have a [PR](https://github.com/osuosl-cookbooks/cookbook-openstack-network/pull/2) open on `cookbook-openstack-network` for eswitch section with the given values.
 
-* We can start the neutron server with `service neutoron-server restart`
+The branch `vrthra/network-mellanox` contains configurations updated with the given values.
+
+* We can start the neutron server with `service neutron-server restart`
 
 ### Configure compute node
 
@@ -65,11 +73,20 @@ default['openstack']['network']['ml2']['network_vlan_ranges'] = ''
 
 * Need `install eswitchd, mlnxvif,  openstack-neutron-mellanox`
 
+These are done in cookbook-openstack-mellanox/recipes/compute.rb
+
 * On `/etc/eSwitchd/eSwitchd.conf` do
 ```
  fabrics='<network name as in ml2>:<interface>'
 ```
-Currently, it is only set in `cookbook/openstack-mellanox/templates/default/eswitchd.conf.erb` and is set to `default:<%= node['openstack-mellanox']['neutron_port']` or `..neutron_port_lb`. In puppet module it was set at `cookbook-openstack-mellanox/mellanox_openstack_puppet/templates/mlnx_eswitchd_template.erb`
+Currently, it is only set in `cookbook/openstack-mellanox/templates/default/eswitchd.conf.erb` and is set to
+```
+fabrics=default:<%= node['openstack-mellanox']['neutron_port']
+```
+or
+```
+fabrics=default:<%= node['openstack-mellanox']['neutron_port_ib']
+```
 
 * On `/etc/nova/nova.conf` ensure
 ```
@@ -78,16 +95,18 @@ vif_driver=mlnxvif.vif.MlxEthVIFDriver
 ```
 The `nova.conf` is managed by `cookbook-openstack-compute` and is set at `cookbook-openstack-compute/templates/default/nova.conf.erb` to `node["openstack"]["compute"]["network"]["neutron"]["libvirt_vif_driver"]` and is currently set to `nova.virt.libvirt.vif.LibvirtGenericVIFDriver` in `cookbook-openstack-compute/attributes/default.rb`. This should be changed to `mlnxvif.vif.MlxEthVIFDriver`
 
+This is included in [PR24](https://github.com/osuosl-cookbooks/cookbook-openstack-mellanox/pull/24)
+
 * Modify `/etc/neutron/plugins/mlnx/mlnx_conf.ini` with values from environment
 ```
-[AGENT]
+[agent]
 polling_interval = 2
 # Uncomment
 
 rpc_support_old_agents = True
 # already set
 
-[ESWITCH]
+[eswitch]
 physical_interface_mapping = default:<%=node['openstack-mellanox']['neutron_port']%>
 #  <fabric name>:< PF name> (Only relevant on Compute node). 
 # PF Name can either be the PF (Physical Function) Name 
@@ -109,6 +128,8 @@ bridge_mappings = default:br-eth3,public:br-ex
 ```
 
 Currently it is set at `cookbook-openstack-network/attributes/default.rb` to `default['openstack']['network']['openvswitch']['bridge_mappings']` and can be found in `cookbook-openstack-network/templates/default/plugins/openvswitch/ovs_neutron_plugin.ini.erb`
+
+_TODO_ : Find what are the other params `br-eth3` and `br-ex`
 
 * Update `/etc/neutron/dhcp_agent.ini` in DHCP Server
 ```
@@ -133,7 +154,7 @@ The `gateway_external_network_id` is set to `node["openstack"]["network"]["l3"][
 # Mellanox Cinder
 Summary of [wiki](https://wiki.openstack.org/wiki/Mellanox-Cinder).
 
-* Enable iSER by editing `/etc/cinder/cinder.conf`
+* Enable ISER by editing `/etc/cinder/cinder.conf`
 ```
 iser_ip_address = <ipoib/roce_address>
 volume_driver = cinder.volume.drivers.lvm.LVMISERDriver
@@ -146,3 +167,30 @@ However, the conf file is missing `iser_ip_address`
 libvirt_volume_drivers = iser=nova.virt.libvirt.volume.LibvirtISERVolumeDriver
 ```
 Currently `cookbook-openstack-compute/templates/default/nova.conf.erb` manages `nova.conf` but the configuration file does not have `libvirt_volume_drivers`. It is set as deprecated
+
+# Questions
+* br-eth3 and br-ex for bridge_mappings can they change? 
+* Is this correct in neutron?
+`` `
+node['openstack']['network']['ml2']['network_vlan_ranges'] = "default:#{mellanox['min_vlan']}:#{mellanox['max_vlan']}"
+```
+Or should it be `default:2:100` as in wiki?
+
+# For sister projects
+## cookbook-openstack-network
+
+cookbook-openstack-network/templates/default/plugins/ml2/ml2_conf.ini.erb should contain
+```
+[eswitch]
+vnic_type = hostdev
+apply_profile_patch = True
+```
+
+## cookbook-openstack-block-storage
+
+cookbook-openstack-block-storage/templates/default/cinder.conf.erb should contain
+
+```
+iser_ip_address = <ipoib/roce_address>
+```
+
