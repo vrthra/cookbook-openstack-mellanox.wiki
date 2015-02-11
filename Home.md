@@ -171,7 +171,7 @@ Currently `cookbook-openstack-compute/templates/default/nova.conf.erb` manages `
 # Questions
 * br-eth3 and br-ex for bridge_mappings can they change? 
 * Is this correct in neutron?
-`` `
+```
 node['openstack']['network']['ml2']['network_vlan_ranges'] = "default:#{mellanox['min_vlan']}:#{mellanox['max_vlan']}"
 ```
 Or should it be `default:2:100` as in wiki?
