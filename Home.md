@@ -1,3 +1,15 @@
+# Overview
+
+Mellanox configuration is given in three phases.
+
+* Phase I : Mellanox over Ethernet
+* Phase II : Mellanox over Infiniband without UnifiedFabricManager
+* Phase III : Mellanox over Inifiniband with UFM
+
+
+
+## Phase I : Mellanox over Ethernet
+
 This is a summary of [mellanox-neutron-icehouse](https://wiki.openstack.org/wiki/Mellanox-Neutron-Icehouse-Redhat-Ethernet) wiki.
 
 ## Requirements
@@ -151,7 +163,7 @@ The `gateway_external_network_id` is set to `node["openstack"]["network"]["l3"][
 
 * Start the L3 agent `service neutron-l3-agent restart`
 
-# Mellanox Cinder
+### Mellanox Cinder
 Summary of [wiki](https://wiki.openstack.org/wiki/Mellanox-Cinder).
 
 * Enable ISER by editing `/etc/cinder/cinder.conf`
@@ -168,7 +180,7 @@ libvirt_volume_drivers = iser=nova.virt.libvirt.volume.LibvirtISERVolumeDriver
 ```
 Currently `cookbook-openstack-compute/templates/default/nova.conf.erb` manages `nova.conf` but the configuration file does not have `libvirt_volume_drivers`. It is set as deprecated
 
-# Questions
+## Questions
 * br-eth3 and br-ex for bridge_mappings can they change? 
 * Is this correct in neutron?
 ```
@@ -176,8 +188,8 @@ node['openstack']['network']['ml2']['network_vlan_ranges'] = "default:#{mellanox
 ```
 Or should it be `default:2:100` as in wiki?
 
-# For sister projects
-## cookbook-openstack-network
+## For sister projects
+### cookbook-openstack-network
 
 cookbook-openstack-network/templates/default/plugins/ml2/ml2_conf.ini.erb should contain
 ```
@@ -186,11 +198,170 @@ vnic_type = hostdev
 apply_profile_patch = True
 ```
 
-## cookbook-openstack-block-storage
+### cookbook-openstack-block-storage
 
 cookbook-openstack-block-storage/templates/default/cinder.conf.erb should contain
 
 ```
 iser_ip_address = <ipoib/roce_address>
 ```
+
+##  Phase II : Inifiniband without UFM
+
+### SubnetManager Node (Can use hardware based -- embedded -- or OpenSM based.)
+
+Unlike Ethernet, SM Node is required which splits networks using partition keys (Local Identifiers or LIDs are assigned to each port in the infiniband fabric)
+
+* Update `/etc/opensm/partitions.conf` with
+```
+management=0x7fff,ipoib, sl=0, defmember=full : ALL, ALL_SWITCHES=full,SELF=full;
+vlan1=0x1, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan2=0x2, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan3=0x3, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan4=0x4, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan5=0x5, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan6=0x6, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan7=0x7, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan8=0x8, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan9=0x9, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xa, ipoib, sl=0, defmember=full: ALL_CAS;
+```
+Notice that 0x7fff is the subnet definition for `network_vlan_rangs = default:1:10`.
+This is set in `/etc/neutron/plugins/mlnx/mlnx_conf.ini`
+Notice that opensm is not managed by any cookbooks.
+
+* Update `/etc/opensm/opensm.conf`
+```
+allow_both_pkeys TRUE
+```
+* Restart OpenSM
+
+### Neutron server Node
+* Ensure core_plugin is set to Ml2Plugin (same as Phase I)
+* Update `ml2_conf.ini` with
+```
+type_drivers = vlan,flat
+tenant_network_types = vlan
+mechanism_drivers = linuxbridge,mlnx
+[ml2_type_vlan]
+network_vlan_ranges = <network_name>:2:100
+[eswitch]
+vnic_type = hostdev
+apply_profile_patch = True
+```
+Notice that there is a difference in drivers. Rely on value of `node['openstack-mellanox']['network_mod'] ~ eth|ib` to set it
+```
+case node['openstack-mellanox']['network_mod']
+when /eth/
+ node['openstack']['network']['ml2']['mechanism_drivers'] = 'openvswitch,mlnx'
+when /ib/
+node['openstack']['network']['ml2']['mechanism_drivers'] = 'linuxbridge,mlnx'
+end
+```
+
+* Restart `service neutron-server restart`
+
+### Compute Nodes
+* Install all packages from Phase I
+* Create `/etc/modprobe.d/mlx4_ib.conf` with
+```
+options mlx4_ib sm_guid_assign=0
+```
+Note that this is not managed by any other cookbooks
+
+* Restart `service openibd restart`
+* Update `mlnx_conf.ini` with "parameters tenant_network_type , vnic_type and network_vlan_ranges should be configured as the controllers" TODO
+```
+physical_interface_mapping = default:ib<your_interface>
+```
+This is set by Ohai as `default:<%=node['openstack-mellanox']['neutron_port_ib']%> `
+
+* Modify eswitchd.conf with
+```
+fabrics = default:ib<your_interface> (for example default:ib0)
+```
+This is set by Ohai as `default:<%= node['openstack-mellanox']['neutron_port_ib'] %>`
+
+* Modify nova.conf with
+```
+[libvirt]
+vif_driver=mlnxvif.vif.MlxEthVIFDriver
+```
+This is same as Phase I
+
+* Restart Nova `service openstack-nova-compute restart`
+This is same as Phase I
+* Start eswitchd `service eswitchd start`
+This is same as Phase I
+* Start Neutron agent `service neutron-mlnx-agent start`
+This is same as Phase I
+
+### Network Node
+* On `openib.conf`
+```
+E_IPOIB_LOAD=yes
+```
+Notice that openib.conf is not managed by any other cookbooks.
+
+* Restart openibd `service openibd restart`
+* Update ` /etc/neutron/plugins/linuxbridge/linuxbridge_conf.ini` as
+```
+[linux_bridge]
+physical_interface_mappings = default:<eIPoIB interface>
+```
+to find eIPoIB name , use `ethtool` TODO
+
+The linuxbridge is managed by `cookbook-openstack-network` It is set to `node['openstack']['network']['linuxbridge']['physical_interface_mappings']`
+
+* Restart `service neutron-linuxbridge-agent restart`
+* Update /etc/neutron/dhcp_agent.ini with
+```
+dhcp_driver = mlnx_dhcp.MlnxDnsmasq
+interface_driver = neutron.agent.linux.interface.BridgeInterfaceDriver
+```
+The dhcp_agent.ini is managed by `cookbook-openstack-network`. Use `node["openstack"]["network"]["dhcp_driver"]` for driver and `node["openstack"]["network"]["interface_driver"]` for interface_driver
+
+* Start dhcp with `service neutron-dhcp-agent restart`
+
+
+## Questions 
+* Phase II Compute Nodes : "6.In the file /etc/neutron/plugins/mlnx/mlnx_conf.ini, the parameters tenant_network_type , vnic_type and network_vlan_ranges should be configured as the controllers" What does it mean?
+* Phase II Network Node: what is the invocation command (what to check for, and what are params) for `ethtool`?
+
+## Phase III With UFM
+UFM Impacts only SM Nodes
+* Update `/opt/ufm/conf/opensm/opensm.conf` with
+```
+allow_both_pkeys TRUE
+```
+(This appears no deferent from No UFM)
+* Set sm_assign_guid_func to uniq_count
+```
+SM assigned Alias GUIDs algorithm sm_assign_guid_func uniq_count
+```
+* Update /opt/ufm/conf/partitions.conf.user_ext with
+```
+management=0xffff,ipoib, sl=0, defmember=both : ALL, ALL_SWITCHES=full,SELF=full;
+vlan1=0x1, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan2=0x2, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan3=0x3, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan4=0x4, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan5=0x5, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan6=0x6, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan7=0x7, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan8=0x8, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan9=0x9, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xa, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xb, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xc, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xd, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xe, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0xf, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0x10, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0x11, ipoib, sl=0, defmember=full: ALL_CAS;
+vlan10=0x12, ipoib, sl=0, defmember=full: ALL_CAS;
+```
+TODO: 0xffff should we change the subnet value here?
+
+* Restart UFM `/etc/init.d/ufmd restart`
 
